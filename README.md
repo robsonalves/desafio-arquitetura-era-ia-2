@@ -111,8 +111,8 @@ gate lista cada item com `baseline` e `agora`, e o motivo de cada reprovação.
 O workflow [`.github/workflows/gate.yml`](.github/workflows/gate.yml) sobe o ambiente e roda
 o gate em todo push e pull request.
 
-- Execução aprovada na `main`: <!-- LINK_CI_OK -->
-- Execução reprovada por uma correção desfeita de propósito (PR que reverte o INC-01): <!-- LINK_CI_FAIL -->
+- Execução aprovada na `main`: https://github.com/robsonalves/desafio-arquitetura-era-ia-2/actions/runs/51479956052
+- Execução reprovada por uma correção desfeita de propósito (PR que reverte o INC-01): https://github.com/robsonalves/desafio-arquitetura-era-ia-2/actions/runs/51479841768
 
 ## Mapa de decisões
 
