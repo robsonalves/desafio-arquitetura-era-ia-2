@@ -17,7 +17,13 @@ RETRIEVAL_TOP_K = int(os.environ.get("RETRIEVAL_TOP_K", "4"))
 CHUNK_MAX_CHARS = 1200
 
 OTEL_SERVICE_NAME = os.environ.get("OTEL_SERVICE_NAME", "vereda-assistant")
-OTEL_EXPORTER_OTLP_ENDPOINT = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "http://jaeger:4318")
+OTEL_EXPORTER_OTLP_ENDPOINT = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-collector:4318")
+
+# Captura de conteúdo no trace é decidida pelo ambiente, numa configuração só (INC-06):
+# production não captura pergunta, mensagens ao modelo nem resposta; development captura
+# as mensagens enviadas ao modelo, para o suporte investigar. A redação de CPF e salário
+# acontece no Collector, em qualquer ambiente, como última barreira.
+CAPTURE_CONTENT = APP_ENV == "development"
 
 TENANT_NAMES = {
     "estrela": "Padaria Estrela",

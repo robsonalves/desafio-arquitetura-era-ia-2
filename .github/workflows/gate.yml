@@ -1,0 +1,34 @@
+name: gate
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  quality-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependências da suíte
+        run: pip install -r evals/requirements.txt
+
+      - name: Subir o ambiente
+        run: |
+          cp .env.example .env
+          docker compose up -d --build --wait
+
+      - name: Rodar o gate de qualidade
+        run: python -m evals.gate
+
+      - name: Logs do compose (em caso de falha)
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Derrubar o ambiente
+        if: always()
+        run: docker compose down -v

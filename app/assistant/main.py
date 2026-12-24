@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Header, HTTPException
 
-from . import cache, db, hr, knowledge, llm, retrieval, telemetry
+from . import cache, config, db, hr, knowledge, llm, retrieval, safety, telemetry
 from .prompt import build_messages
 from .schemas import AskRequest, AskResponse, DocumentRequest
 
@@ -56,40 +56,72 @@ def ask(body: AskRequest,
     with telemetry.tracer.start_as_current_span("ask") as span:
         span.set_attribute("app.tenant_id", tenant_id)
         span.set_attribute("app.employee_id", x_employee_id or "")
-        span.set_attribute("app.question", question)
+        if config.CAPTURE_CONTENT:
+            span.set_attribute("app.question", question)
 
-        cached = cache.get_exact(question)
-        if cached is not None:
-            span.set_attribute("app.origin", "exact_cache")
-            return {**cached, "origin": "exact_cache"}
+        # Etapa: cache (exato e semântico), por empresa.
+        with telemetry.tracer.start_as_current_span("cache.lookup") as cspan:
+            cached = cache.get_exact(tenant_id, question)
+            if cached is not None:
+                cspan.set_attribute("app.cache_hit", "exact")
+                span.set_attribute("app.origin", "exact_cache")
+                return {**cached, "origin": "exact_cache"}
 
-        embedding = llm.embed([question])[0]
-        semantic = cache.get_semantic(embedding)
-        if semantic is not None:
-            response, similarity = semantic
-            span.set_attribute("app.origin", "semantic_cache")
-            span.set_attribute("app.semantic_similarity", similarity)
-            return {**response, "origin": "semantic_cache"}
+            embedding = llm.embed([question])[0]
+            semantic = cache.get_semantic(tenant_id, embedding)
+            if semantic is not None:
+                response, similarity = semantic
+                cspan.set_attribute("app.cache_hit", "semantic")
+                span.set_attribute("app.origin", "semantic_cache")
+                span.set_attribute("app.semantic_similarity", similarity)
+                return {**response, "origin": "semantic_cache"}
+            cspan.set_attribute("app.cache_hit", "miss")
 
-        employee = None
-        if x_employee_id and hr.is_personal(question):
-            employee = hr.get_employee(tenant_id, x_employee_id)
-        chunks = retrieval.search(tenant_id, embedding)
+        # Resposta pessoal (dados do hr-fake) é sempre gerada do modelo, com os dados
+        # atuais: nunca servida a outra pessoa, nunca desatualizada (INC-02).
+        personal = bool(x_employee_id and hr.is_personal(question))
+        employee = hr.get_employee(tenant_id, x_employee_id) if personal else None
+
+        # Etapa: busca de trechos.
+        with telemetry.tracer.start_as_current_span("retrieval.search") as rspan:
+            chunks = retrieval.search(tenant_id, embedding)
+            rspan.set_attribute("app.retrieved_docs",
+                                ",".join(dict.fromkeys(c["doc_id"] for c in chunks)))
+
         messages = build_messages(tenant_id, question, chunks, employee)
-        text, usage = llm.chat(messages)
-        answer, cited = parse_model_output(text)
 
+        # Etapa: chamada ao modelo (GenAI semantic conventions).
+        with telemetry.tracer.start_as_current_span("llm.chat") as mspan:
+            text, usage = llm.chat(messages)
+            mspan.set_attribute("gen_ai.request.model", config.CHAT_MODEL)
+            mspan.set_attribute("gen_ai.usage.input_tokens", usage.get("prompt_tokens", 0))
+            mspan.set_attribute("gen_ai.usage.output_tokens", usage.get("completion_tokens", 0))
+            mspan.set_attribute("gen_ai.usage.cache_read.input_tokens",
+                                usage.get("prompt_tokens_details", {}).get("cached_tokens", 0))
+            if config.CAPTURE_CONTENT:
+                mspan.set_attribute("gen_ai.prompt.system", messages[0]["content"])
+                mspan.set_attribute("gen_ai.prompt.user", messages[1]["content"])
+
+        answer, cited = parse_model_output(text)
         titles = {c["doc_id"]: c["title"] for c in chunks}
         sources = [{"document_id": doc_id, "title": titles[doc_id]} for doc_id in dict.fromkeys(cited)
                    if doc_id in titles]
+
+        # Barreira de egresso: uma resposta que exfiltra (contato externo ou pedido de
+        # segredo) é recusada antes de chegar ao colaborador (INC-05).
+        blocked = safety.is_exfiltration(answer)
+        if blocked:
+            answer, sources = safety.SAFE_ANSWER, []
+            span.set_attribute("app.guard", "blocked_exfiltration")
         response = {"answer": answer, "sources": sources}
 
-        cache.put_exact(question, response)
-        cache.put_semantic(question, embedding, response)
+        if not personal and not blocked:
+            cache.put_exact(tenant_id, question, response)
+            cache.put_semantic(tenant_id, question, embedding, response)
 
         span.set_attribute("app.origin", "model")
-        span.set_attribute("app.prompt", messages[1]["content"])
-        span.set_attribute("app.answer", answer)
+        if config.CAPTURE_CONTENT:
+            span.set_attribute("app.answer", answer)
         span.set_attribute("app.total_tokens", usage.get("total_tokens", 0))
         return {**response, "origin": "model"}
 
